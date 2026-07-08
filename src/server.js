@@ -1,20 +1,27 @@
 require("dotenv").config();
 
 const fs = require("fs");
+const http = require("http");
 const https = require("https");
 const express = require("express");
 const { randomUUID } = require("crypto");
 const { WebSocketServer, WebSocket } = require("ws");
+const notifyRouter = require("./routes/notify");
 
 const SERVICE_NAME = "Notifier";
 const PORT = Number(process.env.PORT || 5010);
 const SSL_CERT_PATH = process.env.SSL_CERT_PATH;
 const SSL_KEY_PATH = process.env.SSL_KEY_PATH;
 
+// On Windows (local debug) skip SSL and run plain HTTP so certs are not required.
+const IS_WINDOWS_DEBUG = process.platform === "win32";
+
 const HEARTBEAT_INTERVAL_MS = 30000;
 const EMPTY_ACTIVITY_TIME = "0001-01-01T00:00:00";
 
 const app = express();
+app.use(express.json({ limit: "32kb" }));
+app.use(notifyRouter);
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: SERVICE_NAME });
 });
@@ -60,28 +67,35 @@ function sendError(ws, code, message, details) {
   sendJson(ws, payload);
 }
 
-let credentials;
-if (!SSL_CERT_PATH || !SSL_KEY_PATH) {
-  logError("Missing SSL env vars. Set SSL_CERT_PATH and SSL_KEY_PATH in .env.");
-  process.exit(1);
+let server;
+if (IS_WINDOWS_DEBUG) {
+  logInfo("Windows detected: skipping SSL and starting plain HTTP server (debug).");
+  server = http.createServer(app);
+} else {
+  if (!SSL_CERT_PATH || !SSL_KEY_PATH) {
+    logError("Missing SSL env vars. Set SSL_CERT_PATH and SSL_KEY_PATH in .env.");
+    process.exit(1);
+  }
+
+  let credentials;
+  try {
+    credentials = {
+      key: fs.readFileSync(SSL_KEY_PATH, "utf8"),
+      cert: fs.readFileSync(SSL_CERT_PATH, "utf8"),
+    };
+  } catch (error) {
+    logError("Failed to load SSL certificates. Check .env paths.", {
+      certPath: SSL_CERT_PATH,
+      keyPath: SSL_KEY_PATH,
+      error: error.message,
+    });
+    process.exit(1);
+  }
+
+  server = https.createServer(credentials, app);
 }
 
-try {
-  credentials = {
-    key: fs.readFileSync(SSL_KEY_PATH, "utf8"),
-    cert: fs.readFileSync(SSL_CERT_PATH, "utf8"),
-  };
-} catch (error) {
-  logError("Failed to load SSL certificates. Check .env paths.", {
-    certPath: SSL_CERT_PATH,
-    keyPath: SSL_KEY_PATH,
-    error: error.message,
-  });
-  process.exit(1);
-}
-
-const httpsServer = https.createServer(credentials, app);
-const wss = new WebSocketServer({ server: httpsServer });
+const wss = new WebSocketServer({ server });
 
 const loginByClientId = new Map();
 const wsByLogin = new Map();
@@ -286,10 +300,15 @@ wss.on("close", () => {
   clearInterval(heartbeat);
 });
 
-httpsServer.listen(PORT, () => {
-  logInfo(`${SERVICE_NAME} HTTPS+WSS server running on port ${PORT}`);
-  logInfo("SSL certificate files loaded", {
-    cert: SSL_CERT_PATH,
-    key: SSL_KEY_PATH,
-  });
+server.listen(PORT, () => {
+  const scheme = IS_WINDOWS_DEBUG ? "HTTP" : "HTTPS";
+  logInfo(`${SERVICE_NAME} ${scheme}+WS${IS_WINDOWS_DEBUG ? "" : "S"} server running on port ${PORT}`);
+  if (IS_WINDOWS_DEBUG) {
+    logInfo("Running in Windows debug mode without SSL.");
+  } else {
+    logInfo("SSL certificate files loaded", {
+      cert: SSL_CERT_PATH,
+      key: SSL_KEY_PATH,
+    });
+  }
 });
