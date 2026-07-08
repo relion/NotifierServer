@@ -55,7 +55,7 @@ Request (full):
 }
 ```
 
-Minimal request (server fetches missing metadata from the page):
+Minimal request:
 
 ```json
 {
@@ -69,10 +69,8 @@ Required fields: `to`, `url`.
 
 Optional fields:
 - `cc` — single email address to CC on the message. Omit it or send an empty string to send with no CC.
-- `title` — when omitted or empty, the server tries to read `og:title` from the page at `url`.
-- `description` — when omitted or empty, the server tries to read `og:description` from the page at `url`.
-
-If Open Graph fetch fails or tags are missing, the email is still sent with empty `title` / `description`.
+- `title` — included in the email subject and body when provided.
+- `description` — included in the email body when provided.
 
 Responses:
 - `200 { "ok": true }` on success

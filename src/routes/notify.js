@@ -1,6 +1,5 @@
 const express = require("express");
 const { getMissingSmtpEnvVars, sendNotifyEmail } = require("../mail/smtp");
-const { fetchOgMeta } = require("../meta/og");
 
 const router = express.Router();
 const NOTIFY_SECRET = process.env.NOTIFY_SECRET;
@@ -34,9 +33,9 @@ router.post("/notify", async (req, res) => {
 
     const to = typeof body.to === "string" ? body.to.trim() : "";
     const cc = typeof body.cc === "string" ? body.cc.trim() : "";
-    let title = typeof body.title === "string" ? body.title.trim() : "";
+    const title = typeof body.title === "string" ? body.title.trim() : "";
     const url = typeof body.url === "string" ? body.url.trim() : "";
-    let description =
+    const description =
       typeof body.description === "string" ? body.description.trim() : "";
 
     if (!isNonEmptyString(to) || !isNonEmptyString(url)) {
@@ -47,19 +46,6 @@ router.post("/notify", async (req, res) => {
       });
     }
 
-    const ogFilled = [];
-    if (!isNonEmptyString(title) || !isNonEmptyString(description)) {
-      const og = await fetchOgMeta(url);
-      if (!isNonEmptyString(title) && og.title) {
-        title = og.title;
-        ogFilled.push("title");
-      }
-      if (!isNonEmptyString(description) && og.description) {
-        description = og.description;
-        ogFilled.push("description");
-      }
-    }
-
     await sendNotifyEmail({ to, cc, title, url, description });
 
     console.log(`[${new Date().toISOString()}] Notify email sent`, {
@@ -67,7 +53,6 @@ router.post("/notify", async (req, res) => {
       ...(cc && { cc }),
       title,
       url,
-      ...(ogFilled.length > 0 && { ogFilled }),
     });
 
     return res.json({ ok: true });
