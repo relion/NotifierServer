@@ -37,6 +37,8 @@ router.post("/notify", async (req, res) => {
     const url = typeof body.url === "string" ? body.url.trim() : "";
     const description =
       typeof body.description === "string" ? body.description.trim() : "";
+    const audience =
+      typeof body.audience === "string" ? body.audience.trim() : "";
 
     if (!isNonEmptyString(to) || !isNonEmptyString(url)) {
       return res.status(400).json({
@@ -46,11 +48,12 @@ router.post("/notify", async (req, res) => {
       });
     }
 
-    await sendNotifyEmail({ to, cc, title, url, description });
+    await sendNotifyEmail({ to, cc, title, url, description, audience });
 
     console.log(`[${new Date().toISOString()}] Notify email sent`, {
       to,
       ...(cc && { cc }),
+      ...(audience && { audience }),
       title,
       url,
     });

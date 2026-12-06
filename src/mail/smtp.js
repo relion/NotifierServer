@@ -50,13 +50,24 @@ function buildEmailBody({ title, url, description }) {
   ].join("\n");
 }
 
-async function sendNotifyEmail({ to, cc, title, url, description }) {
+function buildSubject({ audience, title }) {
+  const name =
+    typeof audience === "string" && audience.trim().length > 0
+      ? audience.trim()
+      : "";
+  if (name) {
+    return `Notifier - ${name} - ${title}`;
+  }
+  return `Notifier - ${title}`;
+}
+
+async function sendNotifyEmail({ to, cc, title, url, description, audience }) {
   const mailer = getTransporter();
 
   const message = {
     from: SMTP_FROM,
     to,
-    subject: `Notifier Link - ${title}`,
+    subject: buildSubject({ audience, title }),
     text: buildEmailBody({ title, url, description }),
   };
 
