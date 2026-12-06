@@ -51,7 +51,8 @@ Request (full):
   "cc": "other@gmail.com",
   "title": "Wikipedia",
   "url": "https://wikipedia.org/...",
-  "description": "מאמר מעניין"
+  "description": "מאמר מעניין",
+  "audience": "אריה"
 }
 ```
 
@@ -71,6 +72,7 @@ Optional fields:
 - `cc` — single email address to CC on the message. Omit it or send an empty string to send with no CC.
 - `title` — included in the email subject and body when provided.
 - `description` — included in the email body when provided.
+- `audience` — optional label (e.g. a person’s name). When set, the subject is `Notifier - {audience} - {title}`; otherwise `Notifier - {title}`.
 
 Responses:
 - `200 { "ok": true }` on success
