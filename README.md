@@ -125,14 +125,28 @@ Production:
 npm start
 ```
 
+## VPS deployment
+
+Repository: [github.com/relion/NotifierServer](https://github.com/relion/NotifierServer)
+
+On the server the app already lives at `~/apps/Notifier` (git clone). After you push to GitHub, deploy with:
+
+```bash
+cd ~/apps/Notifier
+git pull
+npm ci
+pm2 restart Notifier
+pm2 logs Notifier
+```
+
 ## PM2
 
 ```bash
-pm2 start src/server.js --name notifier --time
+pm2 start src/server.js --name Notifier --time
 ```
 
 If you need to pass env file manually:
 
 ```bash
-pm2 start src/server.js --name notifier --time --update-env
+pm2 start src/server.js --name Notifier --time --update-env
 ```
