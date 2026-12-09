@@ -7,6 +7,13 @@ const express = require("express");
 const { randomUUID } = require("crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 const notifyRouter = require("./routes/notify");
+const eventLog = require("./log/eventLog");
+const {
+  logInfo,
+  logError,
+  logServerInfo,
+  logServerError,
+} = require("./log/console");
 
 const SERVICE_NAME = "Notifier";
 const PORT = Number(process.env.PORT || 5010);
@@ -30,25 +37,31 @@ function nowIso() {
   return new Date().toISOString();
 }
 
-function logInfo(message, payload) {
-  if (payload !== undefined) {
-    console.log(`[${nowIso()}] ${message}`, payload);
-    return;
-  }
-  console.log(`[${nowIso()}] ${message}`);
-}
-
-function logError(message, payload) {
-  if (payload !== undefined) {
-    console.error(`[${nowIso()}] ${message}`, payload);
-    return;
-  }
-  console.error(`[${nowIso()}] ${message}`);
-}
-
 function getRemoteIp(remoteAddress) {
   const match = /\b\d{1,3}(?:\.\d{1,3}){3}\b/.exec(remoteAddress || "");
   return match ? match[0] : "127.0.0.1";
+}
+
+function wsMessageMeta(json, ws) {
+  const login = loginByClientId.get(ws.clientId);
+  const meta = { op: json.op, client_id: ws.clientId };
+  if (login) {
+    meta.login = login;
+  }
+  if (json.client_login_name) {
+    meta.client_login_name = json.client_login_name;
+  }
+  if (json.to_whom_to_send) {
+    meta.to_whom_to_send = json.to_whom_to_send;
+  }
+  if (json.connection_id) {
+    meta.connection_id = json.connection_id;
+  }
+  if (json.op === "client_info") {
+    meta.has_keyboard = json.Last_keyboard_time !== EMPTY_ACTIVITY_TIME;
+    meta.has_mouse = json.Last_mouse_time !== EMPTY_ACTIVITY_TIME;
+  }
+  return meta;
 }
 
 function sendJson(ws, payload) {
@@ -69,11 +82,11 @@ function sendError(ws, code, message, details) {
 
 let server;
 if (IS_WINDOWS_DEBUG) {
-  logInfo("Windows detected: skipping SSL and starting plain HTTP server (debug).");
+  logServerInfo("server_windows_debug", "Windows detected: skipping SSL and starting plain HTTP server (debug).");
   server = http.createServer(app);
 } else {
   if (!SSL_CERT_PATH || !SSL_KEY_PATH) {
-    logError("Missing SSL env vars. Set SSL_CERT_PATH and SSL_KEY_PATH in .env.");
+    logServerError("server_config_error", "Missing SSL env vars. Set SSL_CERT_PATH and SSL_KEY_PATH in .env.");
     process.exit(1);
   }
 
@@ -84,7 +97,7 @@ if (IS_WINDOWS_DEBUG) {
       cert: fs.readFileSync(SSL_CERT_PATH, "utf8"),
     };
   } catch (error) {
-    logError("Failed to load SSL certificates. Check .env paths.", {
+    logServerError("server_ssl_error", "Failed to load SSL certificates. Check .env paths.", {
       certPath: SSL_CERT_PATH,
       keyPath: SSL_KEY_PATH,
       error: error.message,
@@ -109,23 +122,31 @@ function cleanupSocket(ws, closeReason) {
   ws._notifierCleaned = true;
 
   const login = loginByClientId.get(ws.clientId);
-  if (!login) {
-    return;
+  const appIp = ws._connectIp || "unknown";
+  const appName = ws._connectPath || "/";
+
+  if (login) {
+    const tracerLogin = tracerByTraceeLogin.get(login);
+    if (tracerLogin) {
+      const tracerWs = wsByLogin.get(tracerLogin);
+      sendJson(tracerWs, { op: "tracee_disconnected", tracee_login: login });
+    }
+
+    if (wsByLogin.get(login) === ws) {
+      wsByLogin.delete(login);
+    }
+    tracerByTraceeLogin.delete(login);
+    loginByClientId.delete(ws.clientId);
   }
 
-  const tracerLogin = tracerByTraceeLogin.get(login);
-  if (tracerLogin) {
-    const tracerWs = wsByLogin.get(tracerLogin);
-    sendJson(tracerWs, { op: "tracee_disconnected", tracee_login: login });
-  }
-
-  if (wsByLogin.get(login) === ws) {
-    wsByLogin.delete(login);
-  }
-  tracerByTraceeLogin.delete(login);
-  loginByClientId.delete(ws.clientId);
-
-  logInfo(`WSS connection closed for login "${login}" (${closeReason})`);
+  eventLog.logWebSocketEvent(appIp, "close", appName, {
+    client_id: ws.clientId,
+    ...(login ? { login } : {}),
+    closeReason,
+  });
+  eventLog.wsConsoleLog(
+    `WSS connection closed${login ? ` for login "${login}"` : ""} (${closeReason})`
+  );
 }
 
 wss.on("connection", (ws, req) => {
@@ -134,7 +155,14 @@ wss.on("connection", (ws, req) => {
 
   const appName = req.url || "/";
   const appIp = getRemoteIp(req.socket?.remoteAddress);
-  logInfo(`WSS connection from ${appIp} ${appName}`, {
+  ws._connectIp = appIp;
+  ws._connectPath = appName;
+
+  eventLog.logWebSocketEvent(appIp, "connect", appName, {
+    client_id: ws.clientId,
+    originalUrl: req.url,
+  });
+  eventLog.wsConsoleLog(`WSS connection from ${appIp} ${appName}`, {
     client_id: ws.clientId,
   });
 
@@ -150,9 +178,12 @@ wss.on("connection", (ws, req) => {
       json = JSON.parse(rawMessage.toString());
     } catch (error) {
       logError("Invalid JSON message received", { error: error.message });
+      eventLog.logWsDetail("ws_error", { code: "invalid_json", error: error.message }, appIp);
       sendError(ws, "invalid_json", "Message must be valid JSON.");
       return;
     }
+
+    eventLog.logWebSocketEvent(appIp, "message", appName, wsMessageMeta(json, ws));
 
     try {
       switch (json.op) {
@@ -161,6 +192,11 @@ wss.on("connection", (ws, req) => {
           const tracerLogin = json.to_whom_to_send;
 
           if (!clientLoginName || !tracerLogin) {
+            eventLog.logWsDetail(
+              "ws_error",
+              { code: "bad_request", op: json.op },
+              appIp
+            );
             sendError(
               ws,
               "bad_request",
@@ -171,6 +207,11 @@ wss.on("connection", (ws, req) => {
 
           const existingWs = wsByLogin.get(clientLoginName);
           if (existingWs && existingWs !== ws) {
+            eventLog.logWsDetail(
+              "ws_error",
+              { code: "login_in_use", login: clientLoginName },
+              appIp
+            );
             sendError(ws, "login_in_use", "Login already in use.");
             ws.close(4001, "Login already in use");
             return;
@@ -180,7 +221,17 @@ wss.on("connection", (ws, req) => {
           loginByClientId.set(ws.clientId, clientLoginName);
           tracerByTraceeLogin.set(clientLoginName, tracerLogin);
 
-          logInfo(`client_login_name: ${clientLoginName}`, {
+          eventLog.logWsDetail(
+            "ws_login",
+            {
+              login: clientLoginName,
+              to_whom_to_send: tracerLogin,
+              connection_id: json.connection_id,
+              client_id: ws.clientId,
+            },
+            appIp
+          );
+          eventLog.wsConsoleLog(`client_login_name: ${clientLoginName}`, {
             connection_id: json.connection_id,
             to_whom_to_send: tracerLogin,
           });
@@ -216,7 +267,12 @@ wss.on("connection", (ws, req) => {
               Current_time: nowIso(),
               is_tracee_connected: hasConnectedTracee,
             });
-            logInfo(`Sent last_info_message to "${clientLoginName}"`);
+            eventLog.logWsDetail(
+              "ws_last_info_replay",
+              { login: clientLoginName, client_id: ws.clientId },
+              appIp
+            );
+            eventLog.wsConsoleLog(`Sent last_info_message to "${clientLoginName}"`);
           }
           break;
         }
@@ -224,6 +280,7 @@ wss.on("connection", (ws, req) => {
         case "client_info": {
           const traceeLogin = loginByClientId.get(ws.clientId);
           if (!traceeLogin) {
+            eventLog.logWsDetail("ws_error", { code: "not_logged_in", op: json.op }, appIp);
             sendError(ws, "not_logged_in", "Send client_login_name first.");
             return;
           }
@@ -233,7 +290,12 @@ wss.on("connection", (ws, req) => {
           const payload = { ...json, Current_time: nowIso() };
 
           sendJson(tracerWs, payload);
-          logInfo(`Forwarded client_info from "${traceeLogin}" to "${tracerLogin}"`);
+          eventLog.logWsDetail(
+            "ws_forward",
+            { op: json.op, from: traceeLogin, to: tracerLogin },
+            appIp
+          );
+          eventLog.wsConsoleLog(`Forwarded client_info from "${traceeLogin}" to "${tracerLogin}"`);
 
           if (
             json.Last_keyboard_time !== EMPTY_ACTIVITY_TIME ||
@@ -250,12 +312,18 @@ wss.on("connection", (ws, req) => {
           const targetLogin = json.to_whom_to_send;
           const targetWs = wsByLogin.get(targetLogin);
           sendJson(targetWs, { ...json, Current_time: nowIso() });
-          logInfo(`Forwarded ${json.op} to "${targetLogin}"`);
+          eventLog.logWsDetail(
+            "ws_forward",
+            { op: json.op, to: targetLogin, client_id: ws.clientId },
+            appIp
+          );
+          eventLog.wsConsoleLog(`Forwarded ${json.op} to "${targetLogin}"`);
           break;
         }
 
         default:
           logError("Unrecognized op received", { op: json.op });
+          eventLog.logWsDetail("ws_error", { code: "unknown_op", op: json.op }, appIp);
           sendError(ws, "unknown_op", `Unrecognized op: ${json.op}`);
       }
     } catch (error) {
@@ -263,6 +331,11 @@ wss.on("connection", (ws, req) => {
         op: json?.op,
         error: error.message,
       });
+      eventLog.logWsDetail(
+        "ws_error",
+        { code: "internal_error", op: json?.op, error: error.message },
+        appIp
+      );
       sendError(ws, "internal_error", "Failed to process message.");
     }
   });
@@ -274,18 +347,27 @@ wss.on("connection", (ws, req) => {
 
   ws.on("error", (error) => {
     logError("WebSocket client error", { error: error.message });
+    eventLog.logWsDetail(
+      "ws_error",
+      { code: "socket_error", error: error.message, client_id: ws.clientId },
+      appIp
+    );
     cleanupSocket(ws, "socket error");
   });
 });
 
 wss.on("error", (error) => {
-  logError("WebSocket server error", { error: error.message });
+  logServerError("ws_server_error", "WebSocket server error", { error: error.message });
 });
 
 const heartbeat = setInterval(() => {
   for (const client of wss.clients) {
     if (client.isAlive === false) {
-      logInfo("Heartbeat timeout; terminating stale socket.", {
+      eventLog.logWsDetail("ws_heartbeat_timeout", {
+        client_id: client.clientId,
+        login: loginByClientId.get(client.clientId),
+      });
+      eventLog.wsConsoleLog("Heartbeat timeout; terminating stale socket.", {
         client_id: client.clientId,
       });
       client.terminate();
@@ -302,11 +384,16 @@ wss.on("close", () => {
 
 server.listen(PORT, () => {
   const scheme = IS_WINDOWS_DEBUG ? "HTTP" : "HTTPS";
-  logInfo(`${SERVICE_NAME} ${scheme}+WS${IS_WINDOWS_DEBUG ? "" : "S"} server running on port ${PORT}`);
+  const transport = IS_WINDOWS_DEBUG ? "HTTP" : "HTTPS+WSS";
+  logServerInfo("server_listen", `${SERVICE_NAME} ${scheme}+WS${IS_WINDOWS_DEBUG ? "" : "S"} server running on port ${PORT}`, {
+    port: PORT,
+    transport,
+    windowsDebug: IS_WINDOWS_DEBUG,
+  });
   if (IS_WINDOWS_DEBUG) {
     logInfo("Running in Windows debug mode without SSL.");
   } else {
-    logInfo("SSL certificate files loaded", {
+    logServerInfo("server_ssl_ok", "SSL certificate files loaded", {
       cert: SSL_CERT_PATH,
       key: SSL_KEY_PATH,
     });

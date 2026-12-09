@@ -113,6 +113,21 @@ curl -k -X POST https://faithbit.live:8084/notify \
   -d '{"secret":"my-secret","to":"someone@gmail.com","url":"https://wikipedia.org"}'
 ```
 
+## Logging
+
+JSON lines under `logs/` (Jerusalem date in the filename). The directory is gitignored.
+
+| File | Contents |
+|------|----------|
+| `events-YYYY-MM-DD.log` | Server start, SSL/config errors, `POST /notify` outcomes |
+| `ws-YYYY-MM-DD.log` | WebSocket connect/close/messages, login, forwards, protocol errors |
+
+`pm2 logs` stays relatively quiet: startup and errors only. Optional WS lines on stdout:
+
+```env
+VERBOSE_WS_CONSOLE=true
+```
+
 ## Run
 
 Development (watch mode):

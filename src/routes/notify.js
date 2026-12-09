@@ -1,5 +1,7 @@
 const express = require("express");
 const { getMissingSmtpEnvVars, sendNotifyEmail } = require("../mail/smtp");
+const eventLog = require("../log/eventLog");
+const { logError } = require("../log/console");
 
 const router = express.Router();
 const NOTIFY_SECRET = process.env.NOTIFY_SECRET;
@@ -9,12 +11,16 @@ function isNonEmptyString(value) {
 }
 
 router.post("/notify", async (req, res) => {
+  const clientIp = eventLog.getClientIp(req);
+
   try {
     const missingSmtpVars = getMissingSmtpEnvVars();
     if (missingSmtpVars.length > 0) {
-      console.error(
-        `[${new Date().toISOString()}] Notify email is not configured`,
-        { missing: missingSmtpVars }
+      logError("Notify email is not configured", { missing: missingSmtpVars });
+      eventLog.logServerEvent(
+        "notify_email_not_configured",
+        { missing: missingSmtpVars },
+        clientIp
       );
       return res.status(500).json({
         ok: false,
@@ -25,6 +31,7 @@ router.post("/notify", async (req, res) => {
     const body = req.body || {};
 
     if (NOTIFY_SECRET && body.secret !== NOTIFY_SECRET) {
+      eventLog.logServerEvent("notify_unauthorized", {}, clientIp);
       return res.status(401).json({
         ok: false,
         error: "unauthorized",
@@ -41,6 +48,7 @@ router.post("/notify", async (req, res) => {
       typeof body.audience === "string" ? body.audience.trim() : "";
 
     if (!isNonEmptyString(to) || !isNonEmptyString(url)) {
+      eventLog.logServerEvent("notify_invalid_request", {}, clientIp);
       return res.status(400).json({
         ok: false,
         error: "invalid_request",
@@ -50,19 +58,26 @@ router.post("/notify", async (req, res) => {
 
     await sendNotifyEmail({ to, cc, title, url, description, audience });
 
-    console.log(`[${new Date().toISOString()}] Notify email sent`, {
-      to,
-      ...(cc && { cc }),
-      ...(audience && { audience }),
-      title,
-      url,
-    });
+    eventLog.logServerEvent(
+      "notify_sent",
+      {
+        to,
+        ...(cc ? { cc } : {}),
+        ...(audience ? { audience } : {}),
+        ...(title ? { title } : {}),
+        url,
+      },
+      clientIp
+    );
 
     return res.json({ ok: true });
   } catch (error) {
-    console.error(`[${new Date().toISOString()}] Failed to send notify email`, {
-      error: error.message,
-    });
+    logError("Failed to send notify email", { error: error.message });
+    eventLog.logServerEvent(
+      "notify_send_failed",
+      { error: error.message },
+      clientIp
+    );
     return res.status(500).json({
       ok: false,
       error: "send_failed",
